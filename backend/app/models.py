@@ -47,6 +47,9 @@ class Cafe(BaseModel):
     wifi: bool | None = None
     outdoor_seating: bool | None = None
     distance_m: int | None = None
+    score: float | None = None                   # 0-100 match score (Phase 3)
+    score_parts: dict[str, float] | None = None  # points from each part of the score
+    reasons: list[str] = []                      # "why it ranks here", for the UI
 
     @classmethod
     def from_osm(cls, el: dict, now: datetime,

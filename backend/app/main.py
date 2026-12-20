@@ -1,8 +1,11 @@
 import logging
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,9 +18,12 @@ from app.config import settings
 from app.db import Favourite, Feedback, Search, SessionLocal, get_db
 from app.models import (Cafe, CafeDetail, Center, FavouriteIn, FavouriteOut, FeedbackIn,
                         SearchResult)
+from app.ranking import DEFAULT_WEIGHTS, Signals, match_score
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("api")
+
+DEVICE_ID_PATTERN = r"^[0-9a-fA-F-]{36}$"
 
 app = FastAPI(title="Cafe Finder API")
 
@@ -49,14 +55,101 @@ def _now_in(tz: str) -> datetime:
         raise HTTPException(status_code=400, detail=f"Unknown timezone: {tz}")
 
 
-def _filter_and_sort(cafes: list[Cafe], open_now: bool, wifi: bool, outdoor: bool) -> list[Cafe]:
-    if open_now:
+@dataclass
+class SearchOptions:
+    radius: int
+    open_now: bool
+    wifi: bool
+    outdoor: bool
+    now: datetime
+    sort: str
+    weights: dict[str, float]
+    device: str | None
+
+
+def search_options(
+    radius: int = Query(1500, ge=500, le=5000),
+    open_now: bool = False,
+    wifi: bool = False,
+    outdoor: bool = False,
+    tz: str = "UTC",
+    sort: Literal["score", "distance"] = "score",
+    w_quality: float = Query(DEFAULT_WEIGHTS["quality"], ge=0, le=1),
+    w_distance: float = Query(DEFAULT_WEIGHTS["distance"], ge=0, le=1),
+    w_open: float = Query(DEFAULT_WEIGHTS["open"], ge=0, le=1),
+    w_pref: float = Query(DEFAULT_WEIGHTS["pref"], ge=0, le=1),
+    x_device_id: str | None = Header(None, pattern=DEVICE_ID_PATTERN),
+) -> SearchOptions:
+    """The options both search routes share. The device ID is optional here:
+    without it you still get a score, just not a personal one."""
+    return SearchOptions(
+        radius=radius, open_now=open_now, wifi=wifi, outdoor=outdoor, now=_now_in(tz), sort=sort,
+        weights={"quality": w_quality, "distance": w_distance, "open": w_open, "pref": w_pref},
+        device=x_device_id.lower() if x_device_id else None,
+    )
+
+
+def _load_signals(place_ids: list[str], device: str | None) -> dict[str, Signals]:
+    """Thumbs up/down from everyone, plus this device's vote and favourites, per cafe.
+
+    Only each device's LATEST vote on a cafe counts, so clicking 'like' 10 times is one like.
+    If the database is down, everyone gets neutral signals instead of an error.
+    """
+    signals = {pid: Signals() for pid in place_ids}
+    if not place_ids:
+        return signals
+    try:
+        with SessionLocal() as db:
+            votes = db.execute(
+                select(Feedback.device_id, Feedback.place_id, Feedback.liked)
+                .where(Feedback.place_id.in_(place_ids))
+                .order_by(Feedback.created_at, Feedback.id)
+            ).all()
+            saved = set(db.scalars(
+                select(Favourite.place_id)
+                .where(Favourite.device_id == device, Favourite.place_id.in_(place_ids))
+            )) if device else set()
+    except Exception:
+        log.exception("Could not load ranking signals; ranking without them")
+        return signals
+
+    latest: dict[tuple[str, str], bool] = {}
+    for dev, pid, liked in votes:          # oldest first, so newer votes overwrite older ones
+        latest[(dev, pid)] = liked
+    for (dev, pid), liked in latest.items():
+        s = signals[pid]
+        if liked:
+            s.likes += 1
+        else:
+            s.dislikes += 1
+        if dev == device:
+            s.my_vote = liked
+    for pid in saved:
+        signals[pid].saved = True
+    return signals
+
+
+async def _find_cafes(lat: float, lng: float, opts: SearchOptions) -> list[Cafe]:
+    """Fetch, filter, score and sort the cafes around one point."""
+    elements = await osm.search_nearby(lat, lng, opts.radius)
+    cafes = [Cafe.from_osm(el, opts.now, origin=(lat, lng)) for el in elements]
+    if opts.open_now:
         cafes = [c for c in cafes if c.open_now]
-    if wifi:
+    if opts.wifi:
         cafes = [c for c in cafes if c.wifi]
-    if outdoor:
+    if opts.outdoor:
         cafes = [c for c in cafes if c.outdoor_seating]
-    return sorted(cafes, key=lambda c: c.distance_m if c.distance_m is not None else 10**9)
+
+    # The database call is not async, so run it in a thread to keep the server responsive
+    signals = await run_in_threadpool(_load_signals, [c.id for c in cafes], opts.device)
+    for c in cafes:
+        c.score, c.score_parts, c.reasons = match_score(
+            c.distance_m, c.open_now, opts.radius, signals[c.id], opts.weights)
+
+    far = 10**9
+    if opts.sort == "distance":
+        return sorted(cafes, key=lambda c: c.distance_m if c.distance_m is not None else far)
+    return sorted(cafes, key=lambda c: (-c.score, c.distance_m if c.distance_m is not None else far))
 
 
 def _log_search(lat: float, lng: float, radius: int, query: str | None,
@@ -71,7 +164,11 @@ def _log_search(lat: float, lng: float, radius: int, query: str | None,
         log.exception("Could not save search")
 
 
-def device_id(x_device_id: str = Header(..., pattern=r"^[0-9a-fA-F-]{36}$")) -> str:
+def _filters(opts: SearchOptions) -> dict:
+    return {"open_now": opts.open_now, "wifi": opts.wifi, "outdoor": opts.outdoor, "sort": opts.sort}
+
+
+def device_id(x_device_id: str = Header(..., pattern=DEVICE_ID_PATTERN)) -> str:
     """Each browser makes a random ID once and sends it as the X-Device-Id header."""
     return x_device_id.lower()
 
@@ -88,18 +185,10 @@ async def nearby_cafes(
     background: BackgroundTasks,
     lat: float = Query(..., ge=-90, le=90),
     lng: float = Query(..., ge=-180, le=180),
-    radius: int = Query(1500, ge=500, le=5000),
-    open_now: bool = False,
-    wifi: bool = False,
-    outdoor: bool = False,
-    tz: str = "UTC",
+    opts: SearchOptions = Depends(search_options),
 ):
-    now = _now_in(tz)
-    elements = await osm.search_nearby(lat, lng, radius)
-    cafes = [Cafe.from_osm(el, now, origin=(lat, lng)) for el in elements]
-    result = _filter_and_sort(cafes, open_now, wifi, outdoor)
-    background.add_task(_log_search, lat, lng, radius, None,
-                        {"open_now": open_now, "wifi": wifi, "outdoor": outdoor}, len(result))
+    result = await _find_cafes(lat, lng, opts)
+    background.add_task(_log_search, lat, lng, opts.radius, None, _filters(opts), len(result))
     return result
 
 
@@ -107,21 +196,14 @@ async def nearby_cafes(
 async def search_area(
     background: BackgroundTasks,
     q: str = Query(..., min_length=2, max_length=100),
-    radius: int = Query(1500, ge=500, le=5000),
-    open_now: bool = False,
-    wifi: bool = False,
-    outdoor: bool = False,
-    tz: str = "UTC",
+    opts: SearchOptions = Depends(search_options),
 ):
-    now = _now_in(tz)
     place = await osm.geocode(q)
     if place is None:
         raise HTTPException(status_code=404, detail=f"Couldn't find a place called '{q}'")
-    elements = await osm.search_nearby(place["lat"], place["lng"], radius)
-    cafes = [Cafe.from_osm(el, now, origin=(place["lat"], place["lng"])) for el in elements]
-    result = _filter_and_sort(cafes, open_now, wifi, outdoor)
-    background.add_task(_log_search, place["lat"], place["lng"], radius, q,
-                        {"open_now": open_now, "wifi": wifi, "outdoor": outdoor}, len(result))
+    result = await _find_cafes(place["lat"], place["lng"], opts)
+    background.add_task(_log_search, place["lat"], place["lng"], opts.radius, q,
+                        _filters(opts), len(result))
     return SearchResult(center=Center(**place), cafes=result)
 
 
