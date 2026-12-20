@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.hours import is_open_now
 from app.ranking import haversine_m
@@ -102,3 +102,26 @@ class Center(BaseModel):
 class SearchResult(BaseModel):
     center: Center
     cafes: list[Cafe]
+
+
+
+PLACE_ID_PATTERN = r"^(node|way)/\d+$"
+
+
+class FavouriteIn(BaseModel):
+    place_id: str = Field(..., pattern=PLACE_ID_PATTERN)
+    note: str | None = Field(None, max_length=500)
+
+
+class FavouriteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)  # lets us return database rows directly
+
+    id: int
+    place_id: str
+    note: str | None
+    created_at: datetime
+
+
+class FeedbackIn(BaseModel):
+    place_id: str = Field(..., pattern=PLACE_ID_PATTERN)
+    liked: bool

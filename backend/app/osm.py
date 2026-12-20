@@ -23,6 +23,12 @@ class OSMError(Exception):
     """Overpass or Nominatim failed; the API turns this into a 502."""
 
 
+async def _cache_get(key: str):
+    hit = await cache.get(key)
+    log.info("cache %s %s", "HIT" if hit is not None else "MISS", key)
+    return hit
+
+
 async def _send(method: str, url: str, *, data: dict | None = None,
                 params: dict | None = None) -> httpx.Response:
     headers = {"User-Agent": settings.user_agent}
@@ -59,8 +65,7 @@ async def _overpass(query: str) -> list[dict]:
 
 async def search_nearby(lat: float, lng: float, radius_m: int) -> list[dict]:
     key = f"nearby:{lat:.4f}:{lng:.4f}:{radius_m}"
-    if (hit := cache.get(key)) is not None:
-        log.info("cache hit %s", key)
+    if (hit := await _cache_get(key)) is not None:
         return hit
     query = f"""
     [out:json][timeout:25];
@@ -71,18 +76,18 @@ async def search_nearby(lat: float, lng: float, radius_m: int) -> list[dict]:
     out center tags;
     """
     elements = await _overpass(query)
-    cache.set(key, elements, NEARBY_TTL)
+    await cache.set(key, elements, NEARBY_TTL)
     return elements
 
 
 async def get_details(osm_type: str, osm_id: int) -> dict | None:
     key = f"detail:{osm_type}:{osm_id}"
-    if (hit := cache.get(key)) is not None:
+    if (hit := await _cache_get(key)) is not None:
         return hit
     elements = await _overpass(f"[out:json][timeout:25];{osm_type}({osm_id});out center tags;")
     element = elements[0] if elements else None
     if element:
-        cache.set(key, element, DETAIL_TTL)
+        await cache.set(key, element, DETAIL_TTL)
     return element
 
 
@@ -90,7 +95,7 @@ async def geocode(q: str) -> dict | None:
     """Area name -> {"lat", "lng", "label"} using Nominatim (max 1 request/second)."""
     global _last_nominatim_call
     key = f"geo:{q.strip().lower()}"
-    if (hit := cache.get(key)) is not None:
+    if (hit := await _cache_get(key)) is not None:
         return hit
     async with _nominatim_lock:
         wait = 1.0 - (time.monotonic() - _last_nominatim_call)
@@ -106,5 +111,5 @@ async def geocode(q: str) -> dict | None:
         return None
     top = results[0]
     place = {"lat": float(top["lat"]), "lng": float(top["lon"]), "label": top.get("display_name", q)}
-    cache.set(key, place, GEOCODE_TTL)
+    await cache.set(key, place, GEOCODE_TTL)
     return place
