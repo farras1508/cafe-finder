@@ -77,6 +77,8 @@ async def search_nearby(lat: float, lng: float, radius_m: int) -> list[dict]:
     """
     elements = await _overpass(query)
     await cache.set(key, elements, NEARBY_TTL)
+    for el in elements:  # we already have every cafe's tags, so "Details" needs no extra call
+        await cache.set(f"detail:{el['type']}:{el['id']}", el, DETAIL_TTL)
     return elements
 
 

@@ -77,3 +77,13 @@ def test_unknown_area_is_404():
     respx.get(url__startswith=f"{settings.nominatim_url}/search").mock(
         return_value=httpx.Response(200, json=[]))
     assert client.get("/api/cafes/search", params={"q": "zzznowhere"}).status_code == 404
+
+
+
+@respx.mock
+def test_details_after_a_search_need_no_extra_call():
+    route = respx.post(settings.overpass_url).mock(return_value=httpx.Response(200, json=FAKE_OVERPASS))
+    client.get("/api/cafes", params=PARAMS)
+    r = client.get("/api/cafes/node/111")
+    assert r.status_code == 200 and r.json()["name"] == "Kopi Test"
+    assert route.call_count == 1   # only the search went to Overpass

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cafe Finder</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <h1>☕ Cafe Finder</h1>
+
+      <form id="search-form" class="search">
+        <button type="button" id="locate-btn">📍 Use my location</button>
+        <input id="area-input" type="search" placeholder="…or an area, e.g. Dago, Bandung"
+               minlength="2" maxlength="100" aria-label="Area name" />
+        <select id="radius" aria-label="Search radius">
+          <option value="500">500 m</option>
+          <option value="1000">1 km</option>
+          <option value="1500" selected>1.5 km</option>
+          <option value="3000">3 km</option>
+          <option value="5000">5 km</option>
+        </select>
+        <button type="submit">Search</button>
+      </form>
+
+      <div class="filters">
+        <label><input type="checkbox" id="f-open" /> Open now</label>
+        <label><input type="checkbox" id="f-wifi" /> Wi-Fi</label>
+        <label><input type="checkbox" id="f-outdoor" /> Outdoor seating</label>
+        <label><input type="checkbox" id="f-saved" /> Saved only</label>
+        <label>Sort
+          <select id="sort">
+            <option value="score">Best match</option>
+            <option value="distance">Nearest</option>
+          </select>
+        </label>
+        <details class="weights">
+          <summary>Tune ranking</summary>
+          <div class="weights-body">
+            <label>Community likes <input type="range" id="w_quality" min="0" max="1" step="0.05" /> <output></output></label>
+            <label>Distance <input type="range" id="w_distance" min="0" max="1" step="0.05" /> <output></output></label>
+            <label>Open now <input type="range" id="w_open" min="0" max="1" step="0.05" /> <output></output></label>
+            <label>Your taste <input type="range" id="w_pref" min="0" max="1" step="0.05" /> <output></output></label>
+            <button type="button" id="reset-weights">Reset</button>
+          </div>
+        </details>
+      </div>
+    </header>
+
+    <main class="layout">
+      <div class="map-wrap">
+        <div id="map" class="map" aria-label="Map of cafes"></div>
+        <button type="button" id="search-here" class="search-here" hidden>Search this area</button>
+      </div>
+      <section class="results" aria-label="Results">
+        <p id="status" class="status" role="status"></p>
+        <ol id="cafe-list" class="cards"></ol>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
