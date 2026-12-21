@@ -1,5 +1,7 @@
 // api.js: the frontend only ever talks to YOUR backend, never to OpenStreetMap directly.
-const API = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+// In development (npm run dev) the backend is on port 8000. In the built site, the backend
+// serves the page itself, so the API is on the same address as the page.
+const API = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000" : window.location.origin);
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone; // e.g. "Asia/Jakarta"
 
 // A random ID made once per browser, so favourites and votes belong to "this device".

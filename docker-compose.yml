@@ -9,11 +9,33 @@ services:
       - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:                       # lets "app" wait until Postgres is really ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U cafe -d cafefinder"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
 
   redis:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+
+  # The whole app in one container, like it will run online. Open http://localhost:8080
+  app:
+    build: .
+    profiles: ["app"]                  # only starts with: docker compose --profile app up
+    environment:
+      DATABASE_URL: postgresql+psycopg://cafe:cafe@postgres:5432/cafefinder
+      REDIS_URL: redis://redis:6379/0
+      CACHE_BACKEND: redis
+      USER_AGENT: CafeFinder/0.1 (https://github.com/farras1508/cafe-finder)
+    ports:
+      - "8080:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
 
 volumes:
   pgdata:

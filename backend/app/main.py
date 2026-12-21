@@ -1,4 +1,5 @@
 import logging
+import pathlib
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -10,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -260,3 +262,10 @@ def add_feedback(body: FeedbackIn, device: str = Depends(device_id), db: Session
     db.add(Feedback(device_id=device, place_id=body.place_id, liked=body.liked))
     db.commit()
     return {"ok": True}
+
+
+# ---------- the website itself (only in the Docker image, where the built frontend is in ./static) ----------
+# Mounted LAST, so every /api/... route above still wins.
+STATIC_DIR = pathlib.Path(__file__).resolve().parent.parent / "static"
+if STATIC_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="frontend")
