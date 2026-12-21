@@ -3,61 +3,99 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Find great cafes near you, ranked by what you like." />
+    <meta name="theme-color" content="#faf6f0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#14100d" media="(prefers-color-scheme: dark)" />
     <title>Cafe Finder</title>
   </head>
   <body>
-    <header class="topbar">
-      <h1>☕ Cafe Finder</h1>
+    <div id="map" class="map" aria-label="Map of cafes"></div>
 
-      <form id="search-form" class="search">
-        <button type="button" id="locate-btn">📍 Use my location</button>
-        <input id="area-input" type="search" placeholder="…or an area, e.g. Dago, Bandung"
-               minlength="2" maxlength="100" aria-label="Area name" />
-        <select id="radius" aria-label="Search radius">
-          <option value="500">500 m</option>
-          <option value="1000">1 km</option>
-          <option value="1500" selected>1.5 km</option>
-          <option value="3000">3 km</option>
-          <option value="5000">5 km</option>
-        </select>
-        <button type="submit">Search</button>
+    <button type="button" id="search-here" class="search-here" hidden>
+      <span data-icon="refresh"></span> Search this area
+    </button>
+
+    <aside class="panel" id="panel" aria-label="Cafe search">
+      <button type="button" class="sheet-handle" id="sheet-handle" aria-label="Expand or collapse the list"></button>
+
+      <header class="brand">
+        <span class="brand-mark" data-icon="cup"></span>
+        <div>
+          <h1>Cafe Finder</h1>
+          <p class="tagline">Good coffee, close by.</p>
+        </div>
+      </header>
+
+      <form id="search-form" class="search" role="search">
+        <label class="search-box">
+          <span data-icon="search"></span>
+          <input id="area-input" type="search" placeholder="Search an area, e.g. Dago"
+                 minlength="2" maxlength="100" aria-label="Area name" autocomplete="off" />
+        </label>
+        <button type="button" id="locate-btn" class="icon-btn primary" aria-label="Use my location" title="Use my location">
+          <span data-icon="locate"></span>
+        </button>
       </form>
 
-      <div class="filters">
-        <label><input type="checkbox" id="f-open" /> Open now</label>
-        <label><input type="checkbox" id="f-wifi" /> Wi-Fi</label>
-        <label><input type="checkbox" id="f-outdoor" /> Outdoor seating</label>
-        <label><input type="checkbox" id="f-saved" /> Saved only</label>
-        <label>Sort
-          <select id="sort">
-            <option value="score">Best match</option>
-            <option value="distance">Nearest</option>
-          </select>
-        </label>
-        <details class="weights">
-          <summary>Tune ranking</summary>
-          <div class="weights-body">
-            <label>Community likes <input type="range" id="w_quality" min="0" max="1" step="0.05" /> <output></output></label>
-            <label>Distance <input type="range" id="w_distance" min="0" max="1" step="0.05" /> <output></output></label>
-            <label>Open now <input type="range" id="w_open" min="0" max="1" step="0.05" /> <output></output></label>
-            <label>Your taste <input type="range" id="w_pref" min="0" max="1" step="0.05" /> <output></output></label>
-            <button type="button" id="reset-weights">Reset</button>
-          </div>
-        </details>
-      </div>
-    </header>
+      <div class="controls">
+        <div class="chips" role="group" aria-label="Filters">
+          <label class="chip"><input type="checkbox" id="f-open" /><span data-icon="clock"></span>Open now</label>
+          <label class="chip"><input type="checkbox" id="f-wifi" /><span data-icon="wifi"></span>Wi-Fi</label>
+          <label class="chip"><input type="checkbox" id="f-outdoor" /><span data-icon="sun"></span>Outdoor</label>
+          <label class="chip"><input type="checkbox" id="f-saved" /><span data-icon="heart"></span>Saved</label>
+        </div>
 
-    <main class="layout">
-      <div class="map-wrap">
-        <div id="map" class="map" aria-label="Map of cafes"></div>
-        <button type="button" id="search-here" class="search-here" hidden>Search this area</button>
+        <div class="toolbar">
+          <div class="segmented" role="radiogroup" aria-label="Sort by">
+            <label><input type="radio" name="sort" value="score" checked /><span>Best match</span></label>
+            <label><input type="radio" name="sort" value="distance" /><span>Nearest</span></label>
+          </div>
+          <label class="select">
+            <span class="sr-only">Search radius</span>
+            <select id="radius">
+              <option value="500">500 m</option>
+              <option value="1000">1 km</option>
+              <option value="1500" selected>1.5 km</option>
+              <option value="3000">3 km</option>
+              <option value="5000">5 km</option>
+            </select>
+          </label>
+          <button type="button" id="tune-btn" class="icon-btn" aria-expanded="false" aria-controls="weights"
+                  aria-label="Tune ranking" title="Tune ranking">
+            <span data-icon="sliders"></span>
+          </button>
+        </div>
+
+        <div class="weights" id="weights" hidden>
+          <p class="weights-title">What matters most to you?</p>
+          <label class="range">Community likes <input type="range" id="w_quality" min="0" max="1" step="0.05" /><output></output></label>
+          <label class="range">Distance <input type="range" id="w_distance" min="0" max="1" step="0.05" /><output></output></label>
+          <label class="range">Open now <input type="range" id="w_open" min="0" max="1" step="0.05" /><output></output></label>
+          <label class="range">Your taste <input type="range" id="w_pref" min="0" max="1" step="0.05" /><output></output></label>
+          <button type="button" id="reset-weights" class="text-btn">Reset to default</button>
+        </div>
       </div>
+
       <section class="results" aria-label="Results">
         <p id="status" class="status" role="status"></p>
+        <div id="welcome" class="welcome">
+          <div class="welcome-art" data-icon="cup-steam"></div>
+          <h2>Find your next favourite cafe</h2>
+          <p>Use your location or search an area. We rank cafes by distance, opening hours, what others liked and what you like.</p>
+          <button type="button" id="welcome-locate" class="btn primary"><span data-icon="locate"></span> Use my location</button>
+          <div class="suggestions" aria-label="Try an area">
+            <span>Try:</span>
+            <button type="button" class="suggestion">Dago, Bandung</button>
+            <button type="button" class="suggestion">Braga, Bandung</button>
+            <button type="button" class="suggestion">Kemang, Jakarta</button>
+          </div>
+        </div>
         <ol id="cafe-list" class="cards"></ol>
       </section>
-    </main>
+    </aside>
+
+    <div id="toasts" class="toasts" aria-live="assertive"></div>
 
     <script type="module" src="/src/main.js"></script>
   </body>

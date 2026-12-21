@@ -35,7 +35,9 @@ async function request(path, { method = "GET", params, body } = {}) {
     let message = `Request failed (${res.status})`;
     try {
       const data = await res.json();
-      if (typeof data.detail === "string") message = data.detail;
+      if (data.error === "upstream_failed") {
+        message = "OpenStreetMap's cafe data service is busy right now. Please try again in a minute.";
+      } else if (typeof data.detail === "string") message = data.detail;
       else if (data.error) message = `${data.error} (${res.status})`;
     } catch { /* body wasn't JSON: keep the default message */ }
     throw new Error(message);

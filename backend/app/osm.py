@@ -53,10 +53,16 @@ async def _send(method: str, url: str, *, data: dict | None = None,
             delay *= 2
     raise OSMError("unreachable")
 
+def _json(r: httpx.Response):
+    """Busy OSM servers sometimes answer "200 OK" with an HTML error page instead of JSON."""
+    try:
+        return r.json()
+    except ValueError as e:
+        raise OSMError(f"{r.url.host} sent a reply that isn't JSON (it is probably busy)") from e
 
 async def _overpass(query: str) -> list[dict]:
     r = await _send("POST", settings.overpass_url, data={"data": query})
-    body = r.json()
+    body = _json(r)
     remark = body.get("remark", "")
     if "error" in remark.lower() and not body.get("elements"):
         raise OSMError(f"Overpass: {remark}")
@@ -108,7 +114,7 @@ async def geocode(q: str) -> dict | None:
                             params={"q": q, "format": "jsonv2", "limit": 1})
         finally:
             _last_nominatim_call = time.monotonic()
-    results = r.json()
+    results = _json(r)
     if not results:
         return None
     top = results[0]

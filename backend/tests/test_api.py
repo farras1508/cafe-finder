@@ -87,3 +87,11 @@ def test_details_after_a_search_need_no_extra_call():
     r = client.get("/api/cafes/node/111")
     assert r.status_code == 200 and r.json()["name"] == "Kopi Test"
     assert route.call_count == 1   # only the search went to Overpass
+
+@respx.mock
+def test_html_error_page_from_overpass_gives_502_not_a_crash():
+    html = "<html><body>Error: runtime error: open64: No such file</body></html>"
+    respx.post(settings.overpass_url).mock(return_value=httpx.Response(200, text=html))
+    r = client.get("/api/cafes", params=PARAMS)
+    assert r.status_code == 502
+    assert r.json()["error"] == "upstream_failed"

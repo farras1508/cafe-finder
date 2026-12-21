@@ -1,9 +1,15 @@
+import "@fontsource-variable/dm-sans";
+import "@fontsource-variable/fraunces";
 import "./style.css";
+
 import * as api from "./api.js";
+import { fillIcons, icon } from "./icons.js";
 import { distanceFromMapCentre, focusCafe, getMapCentre, initMap, scoreColour, showCafes, showSearchArea } from "./map.js";
 
 const DEFAULT_CENTRE = { lat: -6.8915, lng: 107.6107 }; // Dago, Bandung
 const DEFAULT_WEIGHTS = { w_quality: 0.2, w_distance: 0.35, w_open: 0.15, w_pref: 0.3 };
+const phone = window.matchMedia("(max-width: 800px)");
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 const $ = (id) => document.getElementById(id);
 
@@ -12,9 +18,10 @@ const state = {
   cafes: [],                   // results from the backend, already ranked
   selected: null,              // id of the highlighted cafe
   favourites: new Map(),       // cafe id -> favourite id (needed to delete it)
-  votes: JSON.parse(localStorage.getItem("votes") ?? "{}"), // cafe id -> true (👍) / false (👎)
+  votes: JSON.parse(localStorage.getItem("votes") ?? "{}"), // cafe id -> true (thumbs up) / false (thumbs down)
   details: new Map(),          // cafe id -> detail from the backend
   openDetails: new Set(),      // cafe ids whose details are expanded
+  pop: null,                   // {id, button} to animate after the next render
 };
 
 // ---------- small DOM helper: builds elements without innerHTML (safe for OSM names) ----------
@@ -30,12 +37,79 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// ---------- status line and pop-up messages ----------
+
 function setStatus(text, kind = "") {
   $("status").textContent = text;
   $("status").className = `status ${kind}`;
 }
 
+function toast(message, kind = "error") {
+  const close = el("button", { type: "button", "aria-label": "Dismiss" }, icon("close", 16));
+  const box = el("div", { class: `toast ${kind}`, role: "alert" },
+    icon(kind === "error" ? "alert" : "cup", 18), el("p", {}, message), close);
+  const remove = () => {
+    box.classList.add("leaving");
+    box.addEventListener("animationend", () => box.remove(), { once: true });
+  };
+  close.addEventListener("click", remove);
+  setTimeout(remove, 6000);
+  $("toasts").append(box);
+}
+
+// ---------- phone bottom sheet ----------
+
+function setSheet(position) {
+  $("panel").dataset.sheet = position; // "peek", "half" or "full"
+}
+
+function setupSheet() {
+  const panel = $("panel");
+  const handle = $("sheet-handle");
+  const order = ["peek", "half", "full"];
+  let startY = null;
+  let startTop = 0;
+  let moved = false;
+
+  handle.addEventListener("pointerdown", (event) => {
+    if (!phone.matches) return;
+    startY = event.clientY;
+    startTop = panel.getBoundingClientRect().top;
+    moved = false;
+    panel.classList.add("dragging");
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (startY === null) return;
+    const delta = event.clientY - startY;
+    if (Math.abs(delta) > 4) moved = true;
+    const sheetTop = window.innerHeight * 0.08; // where the sheet sits when fully open
+    const top = Math.max(sheetTop, startTop + delta);
+    panel.style.setProperty("--sheet-y", `${top - sheetTop}px`);
+  });
+  handle.addEventListener("pointerup", (event) => {
+    if (startY === null) return;
+    panel.classList.remove("dragging");
+    panel.style.removeProperty("--sheet-y");
+    if (!moved) {
+      const current = order.indexOf(panel.dataset.sheet);
+      setSheet(order[(current + 1) % order.length]); // a tap: go to the next position
+    } else {
+      // a drag: snap to the position closest to where you let go
+      const visible = window.innerHeight - event.clientY;
+      const targets = { peek: 200, half: window.innerHeight * 0.55, full: window.innerHeight * 0.92 };
+      const nearest = Object.entries(targets).sort((a, b) => Math.abs(a[1] - visible) - Math.abs(b[1] - visible))[0][0];
+      setSheet(nearest);
+    }
+    startY = null;
+  });
+}
+
 // ---------- searching ----------
+
+function sortValue() {
+  return document.querySelector('input[name="sort"]:checked').value;
+}
 
 function options() {
   const opts = {
@@ -43,7 +117,7 @@ function options() {
     open_now: $("f-open").checked,
     wifi: $("f-wifi").checked,
     outdoor: $("f-outdoor").checked,
-    sort: $("sort").value,
+    sort: sortValue(),
   };
   for (const name of Object.keys(DEFAULT_WEIGHTS)) opts[name] = $(name).value;
   return opts;
@@ -55,8 +129,10 @@ let latestSearch = 0;
 async function runSearch(where, { quiet = false } = {}) {
   const searchNumber = ++latestSearch;
   if (!quiet) {
-    setStatus("Searching… the first search in a new area can take up to a minute.", "loading");
+    $("welcome").hidden = true;
+    setStatus("Finding cafes… the first search in a new area can take up to a minute.", "loading");
     showSkeletons();
+    if (phone.matches) setSheet("half");
   }
   try {
     let cafes, centre;
@@ -70,13 +146,21 @@ async function runSearch(where, { quiet = false } = {}) {
     if (searchNumber !== latestSearch) return; // a newer search started meanwhile: ignore this one
     state.where = { lat: centre.lat, lng: centre.lng };
     state.cafes = cafes;
-    if (!quiet) showSearchArea(centre, Number($("radius").value));
+    if (!quiet) {
+      state.selected = null;
+      state.openDetails.clear();
+      showSearchArea(centre, Number($("radius").value));
+    }
     $("search-here").hidden = true;
-    render();
+    render({ animate: !quiet });
   } catch (err) {
     if (searchNumber !== latestSearch) return;
-    if (!quiet) $("cafe-list").replaceChildren();
-    setStatus(err.message, "error");
+    if (!quiet) {
+      $("cafe-list").replaceChildren();
+      setStatus("");
+      if (!state.where) $("welcome").hidden = false;
+    }
+    toast(err.message);
   }
 }
 
@@ -90,55 +174,83 @@ function visibleCafes() {
   return $("f-saved").checked ? state.cafes.filter((c) => state.favourites.has(c.id)) : state.cafes;
 }
 
-function render() {
+function render({ animate = false } = {}) {
   const cafes = visibleCafes();
-  showCafes(cafes, selectCafe);
-  $("cafe-list").replaceChildren(...cafes.map(cafeCard));
+  const list = $("cafe-list");
+  showCafes(cafes, selectCafe, state.selected);
+  list.classList.toggle("animate", animate);
   if (cafes.length === 0) {
-    setStatus($("f-saved").checked
-      ? "None of your saved cafes are in this area."
-      : "No cafes match. Try a bigger radius or fewer filters.");
+    const saved = $("f-saved").checked;
+    list.replaceChildren(el("li", { class: "empty" },
+      icon(saved ? "heart" : "cup", 40),
+      el("strong", {}, saved ? "No saved cafes here" : "No cafes match"),
+      saved ? "Tap the heart on a cafe to save it." : "Try a bigger radius or fewer filters."));
+    setStatus("");
   } else {
-    const by = $("sort").value === "score" ? "best match" : "distance";
-    setStatus(`${cafes.length} cafe${cafes.length === 1 ? "" : "s"}, sorted by ${by}.`);
+    list.replaceChildren(...cafes.map(cafeCard));
+    const by = sortValue() === "score" ? "best match" : "distance";
+    setStatus(`${cafes.length} cafe${cafes.length === 1 ? "" : "s"} · sorted by ${by}`);
   }
   if (state.selected) highlightCard(state.selected);
+  state.pop = null;
 }
 
 function showSkeletons() {
+  $("cafe-list").classList.remove("animate");
   $("cafe-list").replaceChildren(...[1, 2, 3].map(() => el("li", { class: "card skeleton", "aria-hidden": "true" })));
 }
+
+function formatDistance(metres) {
+  return metres < 1000 ? `${metres} m` : `${(metres / 1000).toFixed(1)} km`;
+}
+
+const OPEN_LABEL = { true: ["open", "Open now"], false: ["closed", "Closed"], null: ["unknown", "Hours unknown"] };
 
 function cafeCard(cafe, index) {
   const saved = state.favourites.has(cafe.id);
   const vote = state.votes[cafe.id];
-  const detailsBox = el("div", { class: "details", hidden: true });
-  const detailsBtn = el("button", { type: "button", "aria-expanded": "false",
-    onclick: () => toggleDetails(cafe, detailsBox, detailsBtn) }, "Details");
+  const score = Math.round(cafe.score);
+  const [openClass, openText] = OPEN_LABEL[cafe.open_now ?? null];
+  // Reasons the meta row doesn't already show (e.g. "You saved this", "3 of 4 people liked this").
+  const extra = cafe.reasons.slice(cafe.distance_m == null ? 1 : 2);
+  const popClass = (name) => (state.pop?.id === cafe.id && state.pop.button === name ? " pop" : "");
 
-  const card = el("li", { class: "card", "data-id": cafe.id },
+  const detailsBox = el("div", { class: "details", hidden: true });
+  const detailsBtn = el("button", { type: "button", class: "act more", "aria-expanded": "false",
+    onclick: () => toggleDetails(cafe, detailsBox, detailsBtn) }, "Details", icon("chevron", 16));
+
+  const card = el("li", { class: "card", "data-id": cafe.id, style: `--i:${index}` },
     el("div", { class: "card-head" },
-      el("button", { type: "button", class: "name", onclick: () => selectCafe(cafe.id) },
-        `${index + 1}. ${cafe.name}`),
-      el("span", { class: "score", style: `background:${scoreColour(cafe.score)}`,
-        title: scoreTitle(cafe) }, String(Math.round(cafe.score))),
+      el("div", { class: "card-title" },
+        el("span", { class: "rank" }, `#${index + 1}`),
+        el("button", { type: "button", class: "name", onclick: () => selectCafe(cafe.id) }, cafe.name),
+      ),
+      el("div", { class: "ring", style: `--p:${score};--ring:${scoreColour(cafe.score)}`,
+        title: scoreTitle(cafe), role: "img", "aria-label": `Match score ${score} out of 100` },
+      el("span", { "aria-hidden": "true" }, String(score))),
     ),
-    el("p", { class: "reasons" }, cafe.reasons.join(" · ")),
-    cafe.address && el("p", { class: "address" }, cafe.address),
-    el("p", { class: "tags" },
-      cafe.wifi && el("span", { class: "tag" }, "Wi-Fi"),
-      cafe.outdoor_seating && el("span", { class: "tag" }, "Outdoor seating"),
+    el("div", { class: "meta" },
+      cafe.distance_m != null && el("span", { class: "dist" }, icon("pin", 14), formatDistance(cafe.distance_m)),
+      el("span", { class: `pill ${openClass}` }, openText),
+    ),
+    extra.length > 0 && el("p", { class: "why" }, extra.join(" · ")),
+    cafe.address && el("p", { class: "address", title: cafe.address }, cafe.address),
+    el("div", { class: "tags" },
+      cafe.wifi && el("span", { class: "tag" }, icon("wifi", 13), "Wi-Fi"),
+      cafe.outdoor_seating && el("span", { class: "tag" }, icon("sun", 13), "Outdoor seating"),
     ),
     el("div", { class: "actions" },
-      el("button", { type: "button", "aria-pressed": String(saved), onclick: () => toggleSave(cafe) },
-        saved ? "★ Saved" : "☆ Save"),
-      el("button", { type: "button", "aria-pressed": String(vote === true), "aria-label": "Thumbs up",
-        onclick: () => vote_(cafe, true) }, "👍"),
-      el("button", { type: "button", "aria-pressed": String(vote === false), "aria-label": "Thumbs down",
-        onclick: () => vote_(cafe, false) }, "👎"),
+      el("button", { type: "button", class: `act save${popClass("save")}`, "aria-pressed": String(saved),
+        onclick: () => toggleSave(cafe) }, icon("heart", 16), saved ? "Saved" : "Save"),
+      el("button", { type: "button", class: `act square up${popClass("up")}`, "aria-pressed": String(vote === true),
+        "aria-label": "Thumbs up", title: "I like it", onclick: () => vote_(cafe, true) }, icon("thumb-up", 16)),
+      el("button", { type: "button", class: `act square down${popClass("down")}`, "aria-pressed": String(vote === false),
+        "aria-label": "Thumbs down", title: "Not for me", onclick: () => vote_(cafe, false) }, icon("thumb-down", 16)),
+      el("span", { class: "spacer" }),
       detailsBtn,
-      el("a", { href: `https://www.google.com/maps/dir/?api=1&destination=${cafe.lat},${cafe.lng}`,
-        target: "_blank", rel: "noopener" }, "Directions"),
+      el("a", { class: "act square go", href: `https://www.google.com/maps/dir/?api=1&destination=${cafe.lat},${cafe.lng}`,
+        target: "_blank", rel: "noopener", "aria-label": `Directions to ${cafe.name}`, title: "Directions" },
+      icon("directions", 16)),
     ),
     detailsBox,
   );
@@ -156,8 +268,9 @@ function selectCafe(id, { fromMap = false } = {}) {
   highlightCard(id);
   focusCafe(id);
   if (fromMap) {
-    const card = document.querySelector(`.card[data-id="${id}"]`);
-    card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (phone.matches && $("panel").dataset.sheet === "peek") setSheet("half");
+    const card = document.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
+    card?.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "nearest" });
     card?.querySelector(".name")?.focus({ preventScroll: true });
   }
 }
@@ -194,7 +307,7 @@ async function toggleDetails(cafe, box, button) {
     d.website && el("dt", {}, "Website"),
     d.website && el("dd", {}, el("a", { href: d.website, target: "_blank", rel: "noopener" }, d.website)),
     d.cuisine && el("dt", {}, "Serves"), d.cuisine && el("dd", {}, d.cuisine.replaceAll(";", ", ")),
-  ), el("a", { href: d.osm_url, target: "_blank", rel: "noopener" }, "View or fix on OpenStreetMap"));
+  ), el("a", { class: "osm", href: d.osm_url, target: "_blank", rel: "noopener" }, "View or fix on OpenStreetMap ↗"));
 }
 
 // ---------- favourites and votes ----------
@@ -213,11 +326,12 @@ async function toggleSave(cafe) {
     } else {
       const favourite = await api.addFavourite(cafe.id);
       state.favourites.set(cafe.id, favourite.id);
+      state.pop = { id: cafe.id, button: "save" };
     }
     state.selected = cafe.id;
     rerank(); // saving changes "your taste", so the order can change
   } catch (err) {
-    setStatus(err.message, "error");
+    toast(err.message);
   }
 }
 
@@ -228,9 +342,10 @@ async function vote_(cafe, liked) {
     state.votes[cafe.id] = liked;
     localStorage.setItem("votes", JSON.stringify(state.votes));
     state.selected = cafe.id;
+    state.pop = { id: cafe.id, button: liked ? "up" : "down" };
     rerank();
   } catch (err) {
-    setStatus(err.message, "error");
+    toast(err.message);
   }
 }
 
@@ -252,27 +367,47 @@ function setupWeights() {
     }
     rerank();
   });
+  $("tune-btn").addEventListener("click", () => {
+    const open = $("weights").hidden;
+    $("weights").hidden = !open;
+    $("tune-btn").setAttribute("aria-expanded", String(open));
+  });
+}
+
+async function searchMyLocation(button) {
+  button.classList.add("busy");
+  setStatus("Finding your location…", "loading");
+  try {
+    await runSearch(await api.getUserLocation());
+  } catch (err) {
+    setStatus("");
+    toast(err.message);
+  } finally {
+    button.classList.remove("busy");
+  }
 }
 
 $("search-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const q = $("area-input").value.trim();
-  if (q.length < 2) return setStatus("Type an area name (at least 2 letters), or use your location.", "error");
+  if (q.length < 2) return toast("Type an area name (at least 2 letters), or use your location.");
+  $("area-input").blur(); // closes the keyboard on phones
   runSearch({ q });
 });
 
-$("locate-btn").addEventListener("click", async () => {
-  setStatus("Finding your location…", "loading");
-  try {
-    runSearch(await api.getUserLocation());
-  } catch (err) {
-    setStatus(err.message, "error");
-  }
-});
+$("locate-btn").addEventListener("click", () => searchMyLocation($("locate-btn")));
+$("welcome-locate").addEventListener("click", () => searchMyLocation($("welcome-locate")));
+for (const button of document.querySelectorAll(".suggestion")) {
+  button.addEventListener("click", () => {
+    $("area-input").value = button.textContent;
+    runSearch({ q: button.textContent });
+  });
+}
 
 $("radius").addEventListener("change", () => state.where && runSearch(state.where));
-for (const id of ["f-open", "f-wifi", "f-outdoor", "sort"]) $(id).addEventListener("change", rerank);
-$("f-saved").addEventListener("change", () => state.where && render());
+for (const id of ["f-open", "f-wifi", "f-outdoor"]) $(id).addEventListener("change", rerank);
+for (const radio of document.querySelectorAll('input[name="sort"]')) radio.addEventListener("change", rerank);
+$("f-saved").addEventListener("change", () => state.where && render({ animate: true }));
 $("search-here").addEventListener("click", () => runSearch(getMapCentre()));
 
 // Show "Search this area" once the map has been moved away from the last search.
@@ -284,7 +419,9 @@ function onMapMoved() {
 
 // ---------- start ----------
 
+fillIcons();
+setSheet("half"); // phones: start half open, so the welcome message shows
+setupSheet();
 initMap($("map"), DEFAULT_CENTRE, onMapMoved);
 setupWeights();
-setStatus("Tap “Use my location” or type an area to find cafes.");
-loadFavourites().catch((err) => setStatus(err.message, "error"));
+loadFavourites().catch((err) => toast(err.message));

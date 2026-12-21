@@ -45,41 +45,56 @@ class MemoryCache:
 class RedisCache:
     """Keeps values in Redis, so they survive restarts. If Redis is down, it acts as a miss."""
 
+    RETRY_AFTER = 30  # seconds to skip Redis after it fails, instead of waiting for it on every call
+
     def __init__(self, url: str) -> None:
         import redis.asyncio as redis
 
         self._redis = redis.from_url(url, decode_responses=True,
                                      socket_connect_timeout=2, socket_timeout=2)
+        self._down_until = 0.0
+
+    def _is_down(self) -> bool:
+        return time.monotonic() < self._down_until
+
+    def _failed(self, e: Exception, what: str) -> None:
+        log.warning("Redis unavailable (%s); %s. Skipping Redis for %d s", e, what, self.RETRY_AFTER)
+        self._down_until = time.monotonic() + self.RETRY_AFTER
 
     async def get(self, key: str) -> Any | None:
+        if self._is_down():
+            return None
         try:
             raw = await self._redis.get(PREFIX + key)
         except Exception as e:
-            log.warning("Redis unavailable (%s); treating as a cache miss", e)
+            self._failed(e, "treating as a cache miss")
             return None
         return json.loads(raw) if raw is not None else None
 
     async def set(self, key: str, value: Any, ttl: int) -> None:
+        if self._is_down():
+            return
         try:
             await self._redis.set(PREFIX + key, json.dumps(value), ex=ttl)
         except Exception as e:
-            log.warning("Redis unavailable (%s); not caching %s", e, key)
+            self._failed(e, f"not caching {key}")
 
     async def incr(self, key: str, ttl: int) -> int:
         """Add 1 to a counter that disappears after ttl seconds. If Redis is down, returns 0 (never blocks)."""
+        if self._is_down():
+            return 0
         try:
             async with self._redis.pipeline(transaction=True) as pipe:
                 pipe.incr(PREFIX + key)
-                pipe.expire(PREFIX + key, ttl, nx=True)  # only the first request sets the timer
+                pipe.expire(PREFIX + key, ttl)
                 count, _ = await pipe.execute()
             return count
         except Exception as e:
-            log.warning("Redis unavailable (%s); skipping rate limit", e)
+            self._failed(e, "skipping rate limit")
             return 0
-    
+
     async def clear(self) -> None:
         async for key in self._redis.scan_iter(PREFIX + "*"):
             await self._redis.delete(key)
-
 
 cache = RedisCache(settings.redis_url) if settings.cache_backend == "redis" else MemoryCache()
