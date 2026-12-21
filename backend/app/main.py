@@ -16,8 +16,7 @@ from sqlalchemy.orm import Session
 from app import osm
 from app.config import settings
 from app.db import Favourite, Feedback, Search, SessionLocal, get_db
-from app.models import (Cafe, CafeDetail, Center, FavouriteIn, FavouriteOut, FeedbackIn,
-                        SearchResult)
+from app.models import Cafe, CafeDetail, Center, FavouriteIn, FavouriteOut, FeedbackIn, SearchResult
 from app.ranking import DEFAULT_WEIGHTS, Signals, match_score
 
 logging.basicConfig(level=logging.INFO)
@@ -52,7 +51,7 @@ def _now_in(tz: str) -> datetime:
     try:
         return datetime.now(ZoneInfo(tz))
     except (ZoneInfoNotFoundError, ValueError):
-        raise HTTPException(status_code=400, detail=f"Unknown timezone: {tz}")
+        raise HTTPException(status_code=400, detail=f"Unknown timezone: {tz}") from None
 
 
 @dataclass

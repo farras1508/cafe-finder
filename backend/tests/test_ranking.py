@@ -5,8 +5,16 @@ from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.main import app
-from app.ranking import (Signals, bayes_like_rate, distance_score, haversine_m, match_score,
-                         normalise, open_score, pref_score)
+from app.ranking import (
+    Signals,
+    bayes_like_rate,
+    distance_score,
+    haversine_m,
+    match_score,
+    normalise,
+    open_score,
+    pref_score,
+)
 
 # ---------- unit tests: each part of the score ----------
 

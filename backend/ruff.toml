@@ -1,0 +1,8 @@
+# Ruff = a fast Python linter. Run it with:  ruff check .
+line-length = 120
+target-version = "py311"
+extend-exclude = ["migrations"]   # Alembic writes these files for us
+
+[lint]
+select = ["E", "F", "I", "B", "UP"]   # errors, unused/undefined names, import order, likely bugs, modern syntax
+ignore = ["B008"]                     # FastAPI's Depends(...) in arguments is the normal way to use it
