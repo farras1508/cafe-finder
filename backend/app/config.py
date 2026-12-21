@@ -11,7 +11,6 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "sqlite:///./cafes.db"
     frontend_origin: str = "http://localhost:5173"
-    frontend_origin: str = "http://localhost:5173"
     searches_per_minute: int = 30          # per visitor (IP address); 0 turns the limit off
 
 
