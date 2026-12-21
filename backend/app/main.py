@@ -18,6 +18,7 @@ from app.config import settings
 from app.db import Favourite, Feedback, Search, SessionLocal, get_db
 from app.models import Cafe, CafeDetail, Center, FavouriteIn, FavouriteOut, FeedbackIn, SearchResult
 from app.ranking import DEFAULT_WEIGHTS, Signals, match_score
+from app.ratelimit import limit_searches
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("api")
@@ -179,7 +180,7 @@ async def health():
     return {"ok": True}
 
 
-@app.get("/api/cafes", response_model=list[Cafe])
+@app.get("/api/cafes", response_model=list[Cafe], dependencies=[Depends(limit_searches)])
 async def nearby_cafes(
     background: BackgroundTasks,
     lat: float = Query(..., ge=-90, le=90),
@@ -191,7 +192,7 @@ async def nearby_cafes(
     return result
 
 
-@app.get("/api/cafes/search", response_model=SearchResult)
+@app.get("/api/cafes/search", response_model=SearchResult, dependencies=[Depends(limit_searches)])
 async def search_area(
     background: BackgroundTasks,
     q: str = Query(..., min_length=2, max_length=100),
@@ -206,7 +207,7 @@ async def search_area(
     return SearchResult(center=Center(**place), cafes=result)
 
 
-@app.get("/api/cafes/{osm_type}/{osm_id}", response_model=CafeDetail)
+@app.get("/api/cafes/{osm_type}/{osm_id}", response_model=CafeDetail, dependencies=[Depends(limit_searches)])
 async def cafe_detail(
     osm_type: str = Path(..., pattern=r"^(node|way)$"),
     osm_id: int = Path(..., gt=0),

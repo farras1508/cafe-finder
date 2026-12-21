@@ -30,6 +30,14 @@ class MemoryCache:
             self._data.pop(next(iter(self._data)))  # drop the oldest entry
         self._data[key] = (time.monotonic() + ttl, value)
 
+    async def incr(self, key: str, ttl: int) -> int:
+        """Add 1 to a counter that disappears after ttl seconds. Returns the new count."""
+        count = (await self.get(key) or 0) + 1
+        item = self._data.get(key)
+        expires = item[0] if item else time.monotonic() + ttl  # keep the first expiry time
+        self._data[key] = (expires, count)
+        return count
+    
     async def clear(self) -> None:
         self._data.clear()
 
@@ -57,6 +65,18 @@ class RedisCache:
         except Exception as e:
             log.warning("Redis unavailable (%s); not caching %s", e, key)
 
+    async def incr(self, key: str, ttl: int) -> int:
+        """Add 1 to a counter that disappears after ttl seconds. If Redis is down, returns 0 (never blocks)."""
+        try:
+            async with self._redis.pipeline(transaction=True) as pipe:
+                pipe.incr(PREFIX + key)
+                pipe.expire(PREFIX + key, ttl, nx=True)  # only the first request sets the timer
+                count, _ = await pipe.execute()
+            return count
+        except Exception as e:
+            log.warning("Redis unavailable (%s); skipping rate limit", e)
+            return 0
+    
     async def clear(self) -> None:
         async for key in self._redis.scan_iter(PREFIX + "*"):
             await self._redis.delete(key)
